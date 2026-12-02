@@ -480,3 +480,101 @@ class TestWebhookEndpoint(IntegrationTestCase):
         # Should have created a notification log
         logs = frappe.get_all("WhatsApp Notification Log", filters={"template": "Webhook"})
         self.assertTrue(len(logs) > 0)
+
+
+class TestWebhookSignature(IntegrationTestCase):
+    """Meta's X-Hub-Signature-256 check (verify_signature)."""
+
+    PHONE_ID = "signature_test_phone_id"
+    SECRET = "signature_test_secret"
+
+    def setUp(self):
+        frappe.db.delete("WhatsApp Account", {"account_name": "Test WA Signature Account"})
+        self.account = frappe.get_doc({
+            "doctype": "WhatsApp Account",
+            "account_name": "Test WA Signature Account",
+            "status": "Active",
+            "url": "https://graph.facebook.com",
+            "version": "v17.0",
+            "phone_id": self.PHONE_ID,
+            "business_id": "signature_business_id",
+            "app_id": "signature_app_id",
+            "webhook_verify_token": "signature_verify_token",
+        }).insert(ignore_permissions=True)
+        self.payload = {"entry": [{"changes": [{"value": {"metadata": {"phone_number_id": self.PHONE_ID}, "messages": []}}]}]}
+        self.body = json.dumps(self.payload).encode()
+
+    def tearDown(self):
+        frappe.db.delete("WhatsApp Account", {"account_name": "Test WA Signature Account"})
+        frappe.flags.whatsapp_webhook_verified = False
+
+    def _set_secret(self):
+        from frappe.utils.password import set_encrypted_password
+        set_encrypted_password("WhatsApp Account", self.account.name, self.SECRET, "app_secret")
+
+    def _sign(self, body=None):
+        import hashlib, hmac
+        return "sha256=" + hmac.new(self.SECRET.encode(), body or self.body, hashlib.sha256).hexdigest()
+
+    def _run(self, header):
+        from frappe_whatsapp.utils import webhook
+        request = MagicMock()
+        request.get_data.return_value = self.body
+        with patch.object(frappe.local, "request", request, create=True), \
+                patch("frappe_whatsapp.utils.webhook.frappe.get_request_header", return_value=header):
+            return webhook.verify_signature(self.payload)
+
+    def test_correct_signature_is_verified(self):
+        self._set_secret()
+        self.assertTrue(self._run(self._sign()))
+        self.assertTrue(frappe.flags.whatsapp_webhook_verified)
+
+    def test_wrong_signature_is_refused(self):
+        self._set_secret()
+        with self.assertRaises(frappe.PermissionError):
+            self._run("sha256=" + "0" * 64)
+        self.assertFalse(frappe.flags.whatsapp_webhook_verified)
+
+    def test_missing_signature_is_refused_when_secret_is_set(self):
+        self._set_secret()
+        with self.assertRaises(frappe.PermissionError):
+            self._run(None)
+
+    def test_signature_of_another_body_is_refused(self):
+        self._set_secret()
+        with self.assertRaises(frappe.PermissionError):
+            self._run(self._sign(b'{"entry": []}'))
+
+    def test_no_secret_accepts_but_is_not_verified(self):
+        self.assertFalse(self._run(None))
+        self.assertFalse(frappe.flags.whatsapp_webhook_verified)
+
+    def test_unknown_phone_id_accepts_but_is_not_verified(self):
+        self.payload["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "unknown"
+        self.assertFalse(self._run(None))
+
+    def _post(self, header):
+        from frappe_whatsapp.utils import webhook
+        request = MagicMock()
+        request.get_data.return_value = self.body
+        with (
+            patch.object(frappe.local, "request", request, create=True),
+            patch.object(frappe.local, "form_dict", frappe._dict(self.payload), create=True),
+            patch("frappe.get_request_header", return_value=header),
+        ):
+            return webhook.post()
+
+    def test_post_refuses_a_wrong_signature(self):
+        self._set_secret()
+        with self.assertRaises(frappe.PermissionError):
+            self._post("sha256=" + "0" * 64)
+
+    def test_post_marks_a_correctly_signed_request_verified(self):
+        self._set_secret()
+        self._post(self._sign())
+        self.assertTrue(frappe.flags.whatsapp_webhook_verified)
+
+    def test_a_non_ascii_signature_header_is_refused_not_a_crash(self):
+        self._set_secret()
+        with self.assertRaises(frappe.PermissionError):
+            self._run("sha256=é")
