@@ -1,5 +1,7 @@
 """Webhook."""
 import frappe
+import hashlib
+import hmac
 import json
 import requests
 import time
@@ -35,9 +37,41 @@ def get():
 
 	return Response(hub_challenge, status=200)
 
+def _phone_id_of(data):
+	"""The phone number id Meta put in the payload's metadata (None when it is not there)."""
+	try:
+		return data["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"]
+	except (KeyError, IndexError, TypeError):
+		return None
+
+
+def verify_signature(data):
+	"""Check Meta's X-Hub-Signature-256 against the WhatsApp Account's App Secret.
+
+	Only events that carry metadata.phone_number_id (incoming messages) are checked, because that is how the account is
+	found; status callbacks without metadata are accepted as before and stay unverified.
+	With a secret set, a missing or wrong signature stops the request (403). Without a secret (or an unknown phone id) the
+	request is accepted as before, but frappe.flags.whatsapp_webhook_verified stays False, so apps that must trust the
+	sender (frappe_otp) can refuse it. Returns True only when the signature was checked and is right.
+	"""
+	frappe.flags.whatsapp_webhook_verified = False
+	phone_id = _phone_id_of(data)
+	account = frappe.db.get_value("WhatsApp Account", {"phone_id": phone_id}, "name") if phone_id and isinstance(phone_id, str) else None
+	secret = frappe.get_doc("WhatsApp Account", account).get_password("app_secret", raise_exception=False) if account else None
+	if not secret:
+		return False
+	header = frappe.get_request_header("X-Hub-Signature-256") or ""
+	expected = "sha256=" + hmac.new(secret.encode(), frappe.request.get_data(), hashlib.sha256).hexdigest()
+	if not hmac.compare_digest(header.encode(), expected.encode()):
+		frappe.throw("Invalid webhook signature", frappe.PermissionError)
+	frappe.flags.whatsapp_webhook_verified = True
+	return True
+
+
 def post():
 	"""Post."""
 	data = frappe.local.form_dict
+	verify_signature(data)
 	frappe.get_doc({
 		"doctype": "WhatsApp Notification Log",
 		"template": "Webhook",

@@ -17,6 +17,7 @@
   "column_break_byyq",
   "phone_id",
   "app_id",
+  "app_secret",
   "business_id",
   "is_default_incoming",
   "is_default_outgoing",
@@ -55,6 +56,13 @@
    "fieldname": "app_id",
    "fieldtype": "Data",
    "label": "App ID"
+  },
+  {
+   "description": "The Meta app's secret. When set, every incoming-message webhook POST for this account (the ones that name its Phone ID) must carry a valid X-Hub-Signature-256 header, and messages that pass are marked verified for other apps (frappe_otp relies on that).",
+   "fieldname": "app_secret",
+   "fieldtype": "Password",
+   "label": "App Secret",
+   "length": 300
   },
   {
    "fieldname": "webhook_verify_token",
@@ -105,7 +113,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2025-12-01 18:30:21.339317",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Frappe Whatsapp",
  "name": "WhatsApp Account",
